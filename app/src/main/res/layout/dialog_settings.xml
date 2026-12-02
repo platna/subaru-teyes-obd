@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <!-- Coolant alert threshold -->
+        <TextView
+            android:id="@+id/tvSettingCoolantLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Порог перегрева двигателя (ОЖ): 102 °C"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <SeekBar
+            android:id="@+id/seekCoolantWarn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="14dp"
+            android:max="25" />
+
+        <!-- CVT alert threshold -->
+        <TextView
+            android:id="@+id/tvSettingCvtLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Порог перегрева вариатора (CVT): 105 °C"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <SeekBar
+            android:id="@+id/seekCvtWarn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="14dp"
+            android:max="35" />
+
+        <!-- Overlay size -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
+            android:text="Размер плавающей плашки"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/radioOverlaySize"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rbSizeCompact"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Компакт" />
+
+            <RadioButton
+                android:id="@+id/rbSizeMedium"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Средний" />
+
+            <RadioButton
+                android:id="@+id/rbSizeLarge"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Крупный" />
+        </RadioGroup>
+
+        <!-- Sound alert switch -->
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchSoundAlert"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:text="Звуковой сигнал при перегреве" />
+
+        <!-- Auto-start switch -->
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchAutoStart"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Автозапуск плашки при включении Teyes" />
+    </LinearLayout>
+</ScrollView>

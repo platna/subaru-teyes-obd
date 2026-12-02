@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Subaru OBD</string>
+    <string name="dashboard_title">SUBARU OUTBACK BR · EJ253 / CVT</string>
+    <string name="notif_channel_name">Телеметрия Subaru OBD</string>
+    <string name="notif_title">Subaru OBD работает</string>
+    <string name="notif_text">Мониторинг ОЖ, CVT и напряжения сети</string>
+    <string name="perm_overlay_hint">Разрешите «Поверх других приложений» для Subaru OBD, затем вернитесь назад</string>
+</resources>
