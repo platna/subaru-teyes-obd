@@ -27,9 +27,9 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Generate studio neural Russian voice clips (Svetlana & Dmitry)
+      - name: Generate studio neural Russian voice clips (Silero v4 RU)
         run: |
-          python3 -m pip install --quiet edge-tts
+          python3 -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch
           python3 .github/scripts/generate_voices.py
 
       - name: Decode permanent signing keystore
