@@ -17,6 +17,8 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.TextView
@@ -31,6 +33,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.subaru.teyesobd.BuildConfig
 import com.subaru.teyesobd.R
 import com.subaru.teyesobd.data.AppPreferences
 import com.subaru.teyesobd.data.TelemetryRepository
@@ -40,8 +43,11 @@ import com.subaru.teyesobd.model.ConnectionState
 import com.subaru.teyesobd.model.DemoScenario
 import com.subaru.teyesobd.model.TelemetrySnapshot
 import com.subaru.teyesobd.service.TelemetryOverlayService
+import com.subaru.teyesobd.update.OtaUpdater
+import com.subaru.teyesobd.update.UpdateInfo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -49,6 +55,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: AppPreferences
     private var pendingBtAction: (() -> Unit)? = null
+    private var availableUpdate: UpdateInfo? = null
+    private var pendingInstallApk: File? = null
+
+    private val installPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            val apk = pendingInstallApk
+            pendingInstallApk = null
+            if (apk != null && apk.exists()) {
+                if (packageManager.canRequestPackageInstalls()) {
+                    OtaUpdater.launchInstaller(this, apk)
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Разрешите установку обновлений для Subaru OBD, чтобы обновиться.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
 
     private val overlayPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -90,6 +115,7 @@ class MainActivity : AppCompatActivity() {
         setupControls()
         observeState()
         handleUsbLaunchIntent(intent)
+        checkUpdates(silent = true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -109,6 +135,10 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnConnectionMode.setOnClickListener {
             showConnectionModeDialog()
+        }
+
+        binding.btnUpdateAvailable.setOnClickListener {
+            availableUpdate?.let { showUpdateAvailableDialog(it) }
         }
 
         binding.btnBluetoothPicker.setOnClickListener {
@@ -578,6 +608,10 @@ class MainActivity : AppCompatActivity() {
         val btnTestVoice = dialogView.findViewById<MaterialButton>(R.id.btnTestVoice)
         val switchSound = dialogView.findViewById<MaterialSwitch>(R.id.switchSoundAlert)
         val switchAutoStart = dialogView.findViewById<MaterialSwitch>(R.id.switchAutoStart)
+        val tvAppVersion = dialogView.findViewById<TextView>(R.id.tvAppVersion)
+        val btnCheckUpdates = dialogView.findViewById<MaterialButton>(R.id.btnCheckUpdates)
+
+        tvAppVersion.text = "Версия: v${BuildConfig.VERSION_NAME} (сборка ${BuildConfig.VERSION_CODE})"
 
         seekCoolant.progress = (prefs.coolantWarnC - 90).coerceIn(0, 25)
         tvCoolantLabel.text = "Порог перегрева двигателя (ОЖ): ${prefs.coolantWarnC} °C"
@@ -617,8 +651,8 @@ class MainActivity : AppCompatActivity() {
             TelemetryOverlayService.sendAction(this, TelemetryOverlayService.ACTION_TEST_VOICE)
         }
 
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Настройки Subaru OBD v1.1")
+        val settingsDialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Настройки Subaru OBD v${BuildConfig.VERSION_NAME}")
             .setView(dialogView)
             .setPositiveButton("Сохранить") { _, _ ->
                 prefs.coolantWarnC = 90 + seekCoolant.progress
@@ -638,6 +672,150 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Настройки сохранены", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Отмена", null)
+            .create()
+
+        btnCheckUpdates.setOnClickListener {
+            settingsDialog.dismiss()
+            checkUpdates(silent = false)
+        }
+
+        settingsDialog.show()
+    }
+
+    private fun checkUpdates(silent: Boolean) {
+        if (!silent) {
+            Toast.makeText(this, "Проверка обновлений...", Toast.LENGTH_SHORT).show()
+        }
+        lifecycleScope.launch {
+            val result = OtaUpdater.checkForUpdate()
+            if (isFinishing || isDestroyed) return@launch
+
+            result.onSuccess { info ->
+                if (info != null) {
+                    availableUpdate = info
+                    binding.btnUpdateAvailable.text = "Обновить v${info.versionName}"
+                    binding.btnUpdateAvailable.visibility = View.VISIBLE
+                    TelemetryRepository.appendLog("Доступно OTA-обновление: v${info.versionName}")
+                    if (!silent) {
+                        showUpdateAvailableDialog(info)
+                    }
+                } else {
+                    availableUpdate = null
+                    binding.btnUpdateAvailable.visibility = View.GONE
+                    if (!silent) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Установлена самая свежая версия (v${BuildConfig.VERSION_NAME})",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }.onFailure { err ->
+                if (!silent) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Не удалось проверить обновления: ${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun showUpdateAvailableDialog(info: UpdateInfo) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Доступно обновление v${info.versionName}")
+            .setMessage(
+                "Текущая версия: v${BuildConfig.VERSION_NAME}\n" +
+                    "Новая версия: v${info.versionName}\n\n" +
+                    "Что нового:\n${info.changelog}"
+            )
+            .setPositiveButton("Скачать и установить") { _, _ ->
+                startOtaDownloadAndInstall(info)
+            }
+            .setNegativeButton("Позже", null)
             .show()
+    }
+
+    private fun startOtaDownloadAndInstall(info: UpdateInfo) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (22 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val tvProgress = TextView(this).apply {
+            text = "Подключение к серверу..."
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            textSize = 14f
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            isIndeterminate = true
+        }
+        container.addView(tvProgress)
+        container.addView(progressBar)
+
+        val progressDialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Загрузка v${info.versionName}")
+            .setView(container)
+            .setCancelable(false)
+            .show()
+
+        lifecycleScope.launch {
+            val downloadResult = OtaUpdater.downloadApk(this@MainActivity, info.apkUrl) { pct, done, total ->
+                if (pct >= 0 && total > 0) {
+                    progressBar.isIndeterminate = false
+                    progressBar.progress = pct
+                    val doneMb = done / (1024f * 1024f)
+                    val totalMb = total / (1024f * 1024f)
+                    tvProgress.text = String.format(
+                        Locale.US,
+                        "Скачано: %d%% (%.1f / %.1f МБ)",
+                        pct,
+                        doneMb,
+                        totalMb
+                    )
+                } else {
+                    tvProgress.text = String.format(
+                        Locale.US,
+                        "Скачано: %.1f МБ...",
+                        done / (1024f * 1024f)
+                    )
+                }
+            }
+
+            if (isFinishing || isDestroyed) return@launch
+            progressDialog.dismiss()
+
+            downloadResult.onSuccess { apkFile ->
+                installDownloadedApk(apkFile)
+            }.onFailure { err ->
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("Ошибка загрузки")
+                    .setMessage("Не удалось скачать обновление: ${err.message}\nПроверьте мобильный интернет (SIM).")
+                    .setPositiveButton("Повторить") { _, _ -> startOtaDownloadAndInstall(info) }
+                    .setNegativeButton("Закрыть", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun installDownloadedApk(apkFile: File) {
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = apkFile
+            Toast.makeText(
+                this,
+                "Разрешите «Установка неизвестных приложений» для Subaru OBD, затем вернитесь назад.",
+                Toast.LENGTH_LONG
+            ).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            )
+            installPermissionLauncher.launch(intent)
+            return
+        }
+        OtaUpdater.launchInstaller(this, apkFile)
     }
 }

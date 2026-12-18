@@ -1,9 +1,12 @@
-name: Build Subaru Teyes OBD APK
+name: Build & Publish Subaru Teyes OBD APK
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,17 +27,74 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
-
-      - name: Rename APK for easy download
+      - name: Decode permanent signing keystore
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
         run: |
+          if [ -z "$SIGNING_KEYSTORE_B64" ]; then
+            echo "ERROR: SIGNING_KEYSTORE_B64 secret is missing!"
+            exit 1
+          fi
+          echo "$SIGNING_KEYSTORE_B64" | base64 -d > app/release.keystore
+
+      - name: Build Signed Release APK
+        env:
+          SIGNING_KEYSTORE_PATH: ${{ github.workspace }}/app/release.keystore
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Prepare Release assets and OTA update.json
+        id: meta
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]//g')
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/SubaruTeyesOBD-v1.1.0.apk
+          cp app/build/outputs/apk/release/app-release.apk "dist/SubaruTeyesOBD-v${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/SubaruTeyesOBD-latest.apk"
+
+          python3 - "$VERSION_CODE" "$VERSION_NAME" << 'PYEOF'
+          import json, os, sys
+          vcode = int(sys.argv[1])
+          vname = sys.argv[2]
+          msg = (os.environ.get("COMMIT_MSG") or "").strip().splitlines()[0] if os.environ.get("COMMIT_MSG") else f"Версия {vname}"
+          manifest = {
+              "versionCode": vcode,
+              "versionName": vname,
+              "apkUrl": "https://github.com/platna/subaru-teyes-obd/releases/latest/download/SubaruTeyesOBD-latest.apk",
+              "changelog": msg
+          }
+          with open("dist/update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PYEOF
+
+          cat dist/update.json
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: SubaruTeyesOBD-APK
-          path: dist/SubaruTeyesOBD-v1.1.0.apk
+          path: |
+            dist/SubaruTeyesOBD-v${{ steps.meta.outputs.version_name }}.apk
+            dist/update.json
           retention-days: 30
+
+      - name: Publish GitHub Release for OTA updates
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.meta.outputs.version_name }}
+          name: Subaru Teyes OBD v${{ steps.meta.outputs.version_name }}
+          body: |
+            Автоматическая сборка **Subaru Teyes OBD v${{ steps.meta.outputs.version_name }}** (build ${{ steps.meta.outputs.version_code }}).
+            Подписано постоянным ключом — обновляется прямо поверх предыдущей версии по воздуху (OTA) на Teyes SPRO Plus.
+          make_latest: true
+          files: |
+            dist/SubaruTeyesOBD-latest.apk
+            dist/SubaruTeyesOBD-v${{ steps.meta.outputs.version_name }}.apk
+            dist/update.json

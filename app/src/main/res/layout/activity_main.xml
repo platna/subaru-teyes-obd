@@ -54,6 +54,21 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- OTA Update Available Button (shown automatically when new release exists) -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnUpdateAvailable"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginEnd="8dp"
+            android:text="Обновить"
+            android:textAllCaps="false"
+            android:textColor="@color/bg_root"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            app:backgroundTint="@color/status_ok"
+            app:cornerRadius="10dp" />
+
         <!-- Connection Mode Selector Button -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnConnectionMode"
