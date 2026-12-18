@@ -27,12 +27,6 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Generate studio neural Russian voice clips (Silero v4 RU)
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-          python3 -m pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch
-          python3 .github/scripts/generate_voices.py
-
       - name: Decode permanent signing keystore
         env:
           SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}

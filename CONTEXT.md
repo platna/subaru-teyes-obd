@@ -19,4 +19,4 @@
 - **OTA-обновления (`OtaUpdater.kt`):**
   - GitHub Actions автоматически собирает подписанный `Release APK` и публикует GitHub Release (`SubaruTeyesOBD-latest.apk` + `update.json`).
   - Приложение на Teyes само проверяет `https://github.com/platna/subaru-teyes-obd/releases/latest/download/update.json` по SIM-карте, показывает кнопку **«Обновить»**, скачивает APK с прогрессом и запускает установщик.
-- **Текущая версия:** `v1.3.0` (`versionCode = 4`) — студийные нейросетевые голоса (женский Светлана / мужской Дмитрий, генерируются в Actions и вшиваются офлайн в `res/raw/`), исправлено наложение фраз при двойном перегреве. При выпуске новой версии достаточно поднять `versionCode` и `versionName` в `app/build.gradle.kts` и запушить в `main`.
+- **Текущая версия:** `v1.4.0` (`versionCode = 5`) — студийные голоса ElevenLabs (женский и мужской, вшиты напрямую в `app/src/main/res/raw/voice_*.mp3`), без генерации Silero в Actions. При выпуске новой версии достаточно поднять `versionCode` и `versionName` в `app/build.gradle.kts` и запушить в `main`.
