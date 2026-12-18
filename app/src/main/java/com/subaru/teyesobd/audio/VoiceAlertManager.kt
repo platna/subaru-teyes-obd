@@ -35,7 +35,7 @@ class VoiceAlertManager(
     private var mediaPlayer: MediaPlayer? = null
 
     @Volatile
-    private var isPlaying: Boolean = false
+    private var playingActive: Boolean = false
 
     private var lastOverheatAlertMs = 0L
     private var lastVoltageAlertMs = 0L
@@ -68,7 +68,7 @@ class VoiceAlertManager(
 
         val now = System.currentTimeMillis()
         // Никогда не прерываем уже звучащую фразу и держим минимум 8 сек между любыми алертами
-        if (isPlaying || (now - lastAnyAlertMs < 8_000L)) return
+        if (playingActive || (now - lastAnyAlertMs < 8_000L)) return
 
         val isMale = prefs.voiceGender == AppPreferences.VOICE_MALE
 
@@ -138,23 +138,23 @@ class VoiceAlertManager(
                 setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                 afd.close()
                 setOnCompletionListener { mp ->
-                    isPlaying = false
+                    playingActive = false
                     releasePlayer(mp)
                     abandonFocus()
                 }
                 setOnErrorListener { mp, _, _ ->
-                    isPlaying = false
+                    playingActive = false
                     releasePlayer(mp)
                     abandonFocus()
                     true
                 }
                 prepare()
-                isPlaying = true
+                playingActive = true
                 start()
             }
             mediaPlayer = player
         } catch (e: Exception) {
-            isPlaying = false
+            playingActive = false
             abandonFocus()
             onLog("Ошибка воспроизведения голоса: ${e.message}")
             playWarningBeep()
@@ -164,7 +164,7 @@ class VoiceAlertManager(
     private fun stopCurrentPlayback() {
         val current = mediaPlayer
         mediaPlayer = null
-        isPlaying = false
+        playingActive = false
         if (current != null) {
             releasePlayer(current)
             abandonFocus()
