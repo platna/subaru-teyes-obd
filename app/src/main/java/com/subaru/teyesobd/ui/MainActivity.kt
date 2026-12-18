@@ -605,6 +605,7 @@ class MainActivity : AppCompatActivity() {
         val radioCvtOffset = dialogView.findViewById<RadioGroup>(R.id.radioCvtOffset)
         val radioSize = dialogView.findViewById<RadioGroup>(R.id.radioOverlaySize)
         val switchVoice = dialogView.findViewById<MaterialSwitch>(R.id.switchVoiceAlert)
+        val radioVoiceGender = dialogView.findViewById<RadioGroup>(R.id.radioVoiceGender)
         val btnTestVoice = dialogView.findViewById<MaterialButton>(R.id.btnTestVoice)
         val switchSound = dialogView.findViewById<MaterialSwitch>(R.id.switchSoundAlert)
         val switchAutoStart = dialogView.findViewById<MaterialSwitch>(R.id.switchAutoStart)
@@ -644,11 +645,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         switchVoice.isChecked = prefs.voiceAlertEnabled
+        radioVoiceGender.check(
+            if (prefs.voiceGender == AppPreferences.VOICE_MALE) R.id.rbVoiceMale else R.id.rbVoiceFemale
+        )
         switchSound.isChecked = prefs.soundAlertEnabled
         switchAutoStart.isChecked = prefs.autoStartOnBoot
 
         btnTestVoice.setOnClickListener {
-            TelemetryOverlayService.sendAction(this, TelemetryOverlayService.ACTION_TEST_VOICE)
+            val selectedGender = if (radioVoiceGender.checkedRadioButtonId == R.id.rbVoiceMale) {
+                AppPreferences.VOICE_MALE
+            } else {
+                AppPreferences.VOICE_FEMALE
+            }
+            TelemetryOverlayService.sendAction(this, TelemetryOverlayService.ACTION_TEST_VOICE) {
+                putExtra(TelemetryOverlayService.EXTRA_VOICE_GENDER, selectedGender)
+            }
         }
 
         val settingsDialog = MaterialAlertDialogBuilder(this)
@@ -664,6 +675,11 @@ class MainActivity : AppCompatActivity() {
                     else -> 1
                 }
                 prefs.voiceAlertEnabled = switchVoice.isChecked
+                prefs.voiceGender = if (radioVoiceGender.checkedRadioButtonId == R.id.rbVoiceMale) {
+                    AppPreferences.VOICE_MALE
+                } else {
+                    AppPreferences.VOICE_FEMALE
+                }
                 prefs.soundAlertEnabled = switchSound.isChecked
                 prefs.autoStartOnBoot = switchAutoStart.isChecked
 

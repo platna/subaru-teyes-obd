@@ -120,7 +120,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
+            android:layout_marginBottom="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -129,7 +129,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Голосовые предупреждения (русский TTS)" />
+                android:text="Голосовые предупреждения" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnTestVoice"
@@ -141,6 +141,29 @@
                 android:textAllCaps="false"
                 android:textSize="12sp" />
         </LinearLayout>
+
+        <!-- Studio neural voice selector -->
+        <RadioGroup
+            android:id="@+id/radioVoiceGender"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rbVoiceFemale"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Женский (навигатор)" />
+
+            <RadioButton
+                android:id="@+id/rbVoiceMale"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Мужской (диктор)" />
+        </RadioGroup>
 
         <!-- Sound beep switch -->
         <com.google.android.material.materialswitch.MaterialSwitch

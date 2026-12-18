@@ -4,21 +4,24 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.media.ToneGenerator
-import android.os.Bundle
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
+import androidx.annotation.RawRes
+import com.subaru.teyesobd.R
 import com.subaru.teyesobd.data.AppPreferences
 import com.subaru.teyesobd.model.TelemetrySnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Locale
-import java.util.UUID
 
 /**
- * Голосовые предупреждения на русском языке через системный Android TTS
- * с аккуратным приглушением музыки (audio ducking) на Teyes SPRO Plus.
+ * Студийные нейросетевые голосовые предупреждения на русском языке (женский и мужской голос),
+ * встроенные в APK (100% офлайн, звучат одинаково качественно на телефоне и Teyes SPRO Plus).
+ *
+ * Гарантирует отсутствие наложений и заиканий:
+ * - пока играет одна фраза, вторая её не прерывает;
+ * - при одновременном перегреве ДВС и CVT проигрывается единая цельная фраза;
+ * - на время озвучки музыка аккуратно приглушается (audio ducking).
  */
 class VoiceAlertManager(
     context: Context,
@@ -29,66 +32,28 @@ class VoiceAlertManager(
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    private var tts: TextToSpeech? = null
+    private var mediaPlayer: MediaPlayer? = null
 
     @Volatile
-    private var ttsReady: Boolean = false
+    private var isPlaying: Boolean = false
 
-    private var lastCoolantAlertMs = 0L
-    private var lastCvtAlertMs = 0L
+    private var lastOverheatAlertMs = 0L
     private var lastVoltageAlertMs = 0L
+    private var lastAnyAlertMs = 0L
     private var lastBeepMs = 0L
+
+    private val speechAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
 
     private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(
         AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
     )
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        )
+        .setAudioAttributes(speechAttributes)
         .build()
 
-    init {
-        tts = TextToSpeech(appContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val ru = Locale("ru", "RU")
-                val langResult = tts?.setLanguage(ru)
-                ttsReady = langResult != TextToSpeech.LANG_MISSING_DATA &&
-                    langResult != TextToSpeech.LANG_NOT_SUPPORTED
-                if (ttsReady) {
-                    tts?.setSpeechRate(1.0f)
-                    tts?.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {}
-                        override fun onDone(utteranceId: String?) {
-                            abandonFocus()
-                        }
-
-                        @Deprecated("Deprecated in API 21")
-                        override fun onError(utteranceId: String?) {
-                            abandonFocus()
-                        }
-                    })
-                    onLog("Голосовой движок (TTS ru-RU) готов.")
-                } else {
-                    onLog("TTS: русский языковой пакет не установлен — будет звуковой сигнал.")
-                }
-            } else {
-                ttsReady = false
-                onLog("TTS недоступен (код $status) — будет звуковой сигнал.")
-            }
-        }
-    }
-
     fun evaluate(snap: TelemetrySnapshot, prefs: AppPreferences) {
-        val now = System.currentTimeMillis()
         val coolant = snap.coolantTempC
         val cvt = snap.cvtTempC
         val volt = snap.voltageV
@@ -101,62 +66,122 @@ class VoiceAlertManager(
 
         if (!coolantHot && !cvtHot && !lowVolt && !highVolt) return
 
-        // 1. Голосовые предупреждения (с независимыми паузами)
-        if (prefs.voiceAlertEnabled && ttsReady) {
+        val now = System.currentTimeMillis()
+        // Никогда не прерываем уже звучащую фразу и держим минимум 8 сек между любыми алертами
+        if (isPlaying || (now - lastAnyAlertMs < 8_000L)) return
+
+        val isMale = prefs.voiceGender == AppPreferences.VOICE_MALE
+
+        if (prefs.voiceAlertEnabled) {
             when {
-                coolantHot && (now - lastCoolantAlertMs >= 25_000L) -> {
-                    lastCoolantAlertMs = now
-                    speak("Внимание! Температура двигателя $coolant градусов. Возможен перегрев.")
+                coolantHot && cvtHot && (now - lastOverheatAlertMs >= 25_000L) -> {
+                    lastOverheatAlertMs = now
+                    lastAnyAlertMs = now
+                    playRawClip(if (isMale) R.raw.voice_m_both else R.raw.voice_f_both)
                     return
                 }
 
-                cvtHot && (now - lastCvtAlertMs >= 25_000L) -> {
-                    lastCvtAlertMs = now
-                    speak("Внимание! Вариатор нагрелся до $cvt градусов. Снизьте нагрузку.")
+                coolantHot && (now - lastOverheatAlertMs >= 25_000L) -> {
+                    lastOverheatAlertMs = now
+                    lastAnyAlertMs = now
+                    playRawClip(if (isMale) R.raw.voice_m_coolant else R.raw.voice_f_coolant)
+                    return
+                }
+
+                cvtHot && (now - lastOverheatAlertMs >= 25_000L) -> {
+                    lastOverheatAlertMs = now
+                    lastAnyAlertMs = now
+                    playRawClip(if (isMale) R.raw.voice_m_cvt else R.raw.voice_f_cvt)
                     return
                 }
 
                 highVolt && (now - lastVoltageAlertMs >= 45_000L) -> {
                     lastVoltageAlertMs = now
-                    speak("Внимание! Перезаряд аккумулятора, проверьте генератор.")
+                    lastAnyAlertMs = now
+                    playRawClip(if (isMale) R.raw.voice_m_high_volt else R.raw.voice_f_high_volt)
                     return
                 }
 
                 lowVolt && (now - lastVoltageAlertMs >= 45_000L) -> {
                     lastVoltageAlertMs = now
-                    speak("Внимание! Низкое напряжение бортсети, проверьте генератор.")
+                    lastAnyAlertMs = now
+                    playRawClip(if (isMale) R.raw.voice_m_low_volt else R.raw.voice_f_low_volt)
                     return
                 }
             }
         }
 
-        // 2. Резервный звуковой сигнал (если голос выключен или TTS недоступен)
-        if (prefs.soundAlertEnabled && (coolantHot || cvtHot) && (now - lastBeepMs >= 15_000L)) {
+        // Резервный звуковой сигнал, если голос выключен в настройках
+        if (!prefs.voiceAlertEnabled && prefs.soundAlertEnabled &&
+            (coolantHot || cvtHot) && (now - lastBeepMs >= 15_000L)
+        ) {
             lastBeepMs = now
+            lastAnyAlertMs = now
             playWarningBeep()
         }
     }
 
-    fun speakTest() {
-        if (ttsReady) {
-            speak("Субару Аутбек. Проверка голосовых предупреждений. Система работает в штатном режиме.")
-        } else {
-            onLog("TTS не готов — проигрываю звуковой сигнал.")
-            playWarningBeep()
-        }
+    fun speakTest(gender: String) {
+        val isMale = gender == AppPreferences.VOICE_MALE
+        stopCurrentPlayback()
+        playRawClip(if (isMale) R.raw.voice_m_test else R.raw.voice_f_test)
     }
 
-    fun speak(phrase: String) {
-        if (!ttsReady) return
+    private fun playRawClip(@RawRes resId: Int) {
         try {
+            stopCurrentPlayback()
+            val afd = appContext.resources.openRawResourceFd(resId) ?: return
             audioManager.requestAudioFocus(focusRequest)
-            val params = Bundle().apply {
-                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+
+            val player = MediaPlayer().apply {
+                setAudioAttributes(speechAttributes)
+                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                setOnCompletionListener { mp ->
+                    isPlaying = false
+                    releasePlayer(mp)
+                    abandonFocus()
+                }
+                setOnErrorListener { mp, _, _ ->
+                    isPlaying = false
+                    releasePlayer(mp)
+                    abandonFocus()
+                    true
+                }
+                prepare()
+                isPlaying = true
+                start()
             }
-            tts?.speak(phrase, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
+            mediaPlayer = player
         } catch (e: Exception) {
-            onLog("Ошибка TTS: ${e.message}")
+            isPlaying = false
             abandonFocus()
+            onLog("Ошибка воспроизведения голоса: ${e.message}")
+            playWarningBeep()
+        }
+    }
+
+    private fun stopCurrentPlayback() {
+        val current = mediaPlayer
+        mediaPlayer = null
+        isPlaying = false
+        if (current != null) {
+            releasePlayer(current)
+            abandonFocus()
+        }
+    }
+
+    private fun releasePlayer(mp: MediaPlayer) {
+        try {
+            if (mp.isPlaying) mp.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            mp.release()
+        } catch (_: Exception) {
+        }
+        if (mediaPlayer === mp) {
+            mediaPlayer = null
         }
     }
 
@@ -180,13 +205,6 @@ class VoiceAlertManager(
     }
 
     fun shutdown() {
-        abandonFocus()
-        try {
-            tts?.stop()
-            tts?.shutdown()
-        } catch (_: Exception) {
-        }
-        tts = null
-        ttsReady = false
+        stopCurrentPlayback()
     }
 }

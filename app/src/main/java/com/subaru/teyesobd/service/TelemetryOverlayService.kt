@@ -182,7 +182,10 @@ class TelemetryOverlayService : Service() {
 
             ACTION_SCAN_DTC -> scanDtcCodes()
             ACTION_CLEAR_DTC -> clearDtcCodes()
-            ACTION_TEST_VOICE -> voiceAlertManager.speakTest()
+            ACTION_TEST_VOICE -> {
+                val gender = intent.getStringExtra(EXTRA_VOICE_GENDER) ?: prefs.voiceGender
+                voiceAlertManager.speakTest(gender)
+            }
 
             ACTION_REFRESH_SETTINGS -> {
                 applyOverlaySize()
@@ -549,6 +552,7 @@ class TelemetryOverlayService : Service() {
 
         const val EXTRA_CONNECTION_MODE = "extra_connection_mode"
         const val EXTRA_SCENARIO_NAME = "extra_scenario_name"
+        const val EXTRA_VOICE_GENDER = "extra_voice_gender"
 
         fun sendAction(context: Context, action: String? = null, configure: (Intent.() -> Unit)? = null) {
             val intent = Intent(context, TelemetryOverlayService::class.java).apply {

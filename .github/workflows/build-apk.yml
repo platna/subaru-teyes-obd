@@ -27,6 +27,11 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Generate studio neural Russian voice clips (Svetlana & Dmitry)
+        run: |
+          python3 -m pip install --quiet edge-tts
+          python3 .github/scripts/generate_voices.py
+
       - name: Decode permanent signing keystore
         env:
           SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
@@ -92,7 +97,7 @@ jobs:
           name: Subaru Teyes OBD v${{ steps.meta.outputs.version_name }}
           body: |
             Автоматическая сборка **Subaru Teyes OBD v${{ steps.meta.outputs.version_name }}** (build ${{ steps.meta.outputs.version_code }}).
-            Подписано постоянным ключом — обновляется прямо поверх предыдущей версии по воздуху (OTA) на Teyes SPRO Plus.
+            Подписано постоянным ключом — обновляется прямо поверх предыдущей версии по воздуху (OTA).
           make_latest: true
           files: |
             dist/SubaruTeyesOBD-latest.apk

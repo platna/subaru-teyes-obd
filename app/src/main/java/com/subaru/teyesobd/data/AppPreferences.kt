@@ -45,6 +45,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_VOICE_ALERT, true)
         set(value) = prefs.edit().putBoolean(KEY_VOICE_ALERT, value).apply()
 
+    /** "female" (женский, как в навигаторе) или "male" (мужской диктор) */
+    var voiceGender: String
+        get() = prefs.getString(KEY_VOICE_GENDER, VOICE_FEMALE) ?: VOICE_FEMALE
+        set(value) = prefs.edit().putString(
+            KEY_VOICE_GENDER,
+            if (value == VOICE_MALE) VOICE_MALE else VOICE_FEMALE
+        ).apply()
+
     var coolantWarnC: Int
         get() = prefs.getInt(KEY_COOLANT_WARN, 102)
         set(value) = prefs.edit().putInt(KEY_COOLANT_WARN, value.coerceIn(90, 115)).apply()
@@ -81,6 +89,9 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_START = "auto_start"
         private const val KEY_SOUND_ALERT = "sound_alert"
         private const val KEY_VOICE_ALERT = "voice_alert"
+        private const val KEY_VOICE_GENDER = "voice_gender"
+        const val VOICE_FEMALE = "female"
+        const val VOICE_MALE = "male"
         private const val KEY_COOLANT_WARN = "coolant_warn_c"
         private const val KEY_CVT_WARN = "cvt_warn_c"
         private const val KEY_CVT_OFFSET = "cvt_offset_c"
