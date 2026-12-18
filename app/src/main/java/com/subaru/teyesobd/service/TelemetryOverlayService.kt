@@ -14,8 +14,6 @@ import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.hardware.usb.UsbManager
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -31,12 +29,18 @@ import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.subaru.teyesobd.R
+import com.subaru.teyesobd.audio.VoiceAlertManager
 import com.subaru.teyesobd.data.AppPreferences
 import com.subaru.teyesobd.data.TelemetryRepository
+import com.subaru.teyesobd.model.ConnectionMode
 import com.subaru.teyesobd.model.ConnectionState
 import com.subaru.teyesobd.model.DemoScenario
 import com.subaru.teyesobd.model.TelemetrySnapshot
+import com.subaru.teyesobd.obd.BleObdTransport
+import com.subaru.teyesobd.obd.BluetoothClassicObdTransport
 import com.subaru.teyesobd.obd.DemoTelemetryGenerator
+import com.subaru.teyesobd.obd.ObdTransport
+import com.subaru.teyesobd.obd.SubaruObdSession
 import com.subaru.teyesobd.obd.UsbObdClient
 import com.subaru.teyesobd.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -57,13 +61,13 @@ class TelemetryOverlayService : Service() {
 
     private lateinit var prefs: AppPreferences
     private lateinit var windowManager: WindowManager
-    private lateinit var usbObdClient: UsbObdClient
+    private lateinit var voiceAlertManager: VoiceAlertManager
+    private lateinit var obdSession: SubaruObdSession
     private val demoGenerator = DemoTelemetryGenerator()
 
     private var pollingJob: Job? = null
     private var overlayView: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
-    private var lastAlertBeepMs: Long = 0L
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -73,21 +77,23 @@ class TelemetryOverlayService : Service() {
                     TelemetryRepository.appendLog(
                         if (granted) "Разрешение USB получено." else "Пользователь отклонил доступ к USB."
                     )
-                    if (granted && !prefs.demoMode) {
+                    if (granted && prefs.connectionMode == ConnectionMode.USB) {
                         restartPollingLoop()
                     }
                 }
 
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                     TelemetryRepository.appendLog("Подключено USB-устройство.")
-                    if (!prefs.demoMode) {
+                    if (prefs.connectionMode == ConnectionMode.USB) {
                         restartPollingLoop()
                     }
                 }
 
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     TelemetryRepository.appendLog("USB-устройство отключено.")
-                    usbObdClient.disconnect()
+                    if (prefs.connectionMode == ConnectionMode.USB) {
+                        obdSession.disconnect()
+                    }
                 }
             }
         }
@@ -97,9 +103,13 @@ class TelemetryOverlayService : Service() {
         super.onCreate()
         prefs = AppPreferences(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        usbObdClient = UsbObdClient(this) { logMsg ->
-            TelemetryRepository.appendLog(logMsg)
+        voiceAlertManager = VoiceAlertManager(this, serviceScope) { msg ->
+            TelemetryRepository.appendLog(msg)
         }
+        obdSession = SubaruObdSession(
+            cvtOffsetProvider = { prefs.cvtOffsetC },
+            onLog = { msg -> TelemetryRepository.appendLog(msg) }
+        )
 
         createNotificationChannel()
         startForegroundCompat()
@@ -111,7 +121,7 @@ class TelemetryOverlayService : Service() {
         }
         ContextCompat.registerReceiver(this, usbReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        TelemetryRepository.appendLog("Сервис Subaru OBD запущен.")
+        TelemetryRepository.appendLog("Сервис Subaru OBD v1.1 запущен (${prefs.connectionMode.titleRu}).")
         restartPollingLoop()
 
         if (prefs.overlayEnabled && Settings.canDrawOverlays(this)) {
@@ -143,12 +153,16 @@ class TelemetryOverlayService : Service() {
                 }
             }
 
-            ACTION_SET_DEMO_MODE -> {
-                val enabled = intent.getBooleanExtra(EXTRA_DEMO_ENABLED, true)
-                prefs.demoMode = enabled
-                TelemetryRepository.appendLog(
-                    if (enabled) "Включён демо-симулятор." else "Переключение на USB OBD-II."
-                )
+            ACTION_SET_CONNECTION_MODE -> {
+                val modeName = intent.getStringExtra(EXTRA_CONNECTION_MODE)
+                val mode = ConnectionMode.entries.firstOrNull { it.name == modeName } ?: ConnectionMode.DEMO
+                prefs.connectionMode = mode
+                TelemetryRepository.appendLog("Режим подключения: ${mode.titleRu}")
+                restartPollingLoop()
+            }
+
+            ACTION_RECONNECT -> {
+                TelemetryRepository.appendLog("Переподключение (${prefs.connectionMode.titleRu})...")
                 restartPollingLoop()
             }
 
@@ -162,17 +176,13 @@ class TelemetryOverlayService : Service() {
 
             ACTION_RESET_MIN_MAX -> {
                 demoGenerator.resetTripStats()
-                usbObdClient.resetTripStats()
+                obdSession.resetTripStats()
                 TelemetryRepository.appendLog("Статистика мин/макс сброшена.")
             }
 
-            ACTION_SCAN_DTC -> {
-                scanDtcCodes()
-            }
-
-            ACTION_CLEAR_DTC -> {
-                clearDtcCodes()
-            }
+            ACTION_SCAN_DTC -> scanDtcCodes()
+            ACTION_CLEAR_DTC -> clearDtcCodes()
+            ACTION_TEST_VOICE -> voiceAlertManager.speakTest()
 
             ACTION_REFRESH_SETTINGS -> {
                 applyOverlaySize()
@@ -182,62 +192,83 @@ class TelemetryOverlayService : Service() {
         return START_STICKY
     }
 
+    private fun createTransportForMode(mode: ConnectionMode): ObdTransport? {
+        return when (mode) {
+            ConnectionMode.DEMO -> null
+            ConnectionMode.USB -> UsbObdClient(this) { TelemetryRepository.appendLog(it) }
+            ConnectionMode.BLUETOOTH_CLASSIC -> BluetoothClassicObdTransport(
+                context = this,
+                targetAddressProvider = { prefs.btDeviceAddress },
+                onLog = { TelemetryRepository.appendLog(it) }
+            )
+
+            ConnectionMode.BLUETOOTH_BLE -> BleObdTransport(
+                context = this,
+                targetAddressProvider = { prefs.btDeviceAddress },
+                onLog = { TelemetryRepository.appendLog(it) }
+            )
+        }
+    }
+
     private fun restartPollingLoop() {
         pollingJob?.cancel()
-        usbObdClient.disconnect()
+        obdSession.disconnect()
 
+        val mode = prefs.connectionMode
         pollingJob = serviceScope.launch(Dispatchers.IO) {
-            if (prefs.demoMode) {
+            if (mode == ConnectionMode.DEMO) {
                 while (isActive) {
                     val snap = demoGenerator.nextSnapshot()
                     TelemetryRepository.updateSnapshot(snap)
                     withContext(Dispatchers.Main) {
                         updateOverlayUi(snap)
-                        checkOverheatAlert(snap)
+                        voiceAlertManager.evaluate(snap, prefs)
                     }
                     delay(700L)
                 }
             } else {
+                val transport = createTransportForMode(mode) ?: return@launch
                 var currentSnap = TelemetrySnapshot(
+                    adapterName = prefs.btDeviceName ?: mode.titleRu,
                     connectionState = ConnectionState.CONNECTING,
-                    statusMessage = "Поиск USB адаптера..."
+                    statusMessage = "Подключение (${mode.titleRu})..."
                 )
                 TelemetryRepository.updateSnapshot(currentSnap)
                 withContext(Dispatchers.Main) { updateOverlayUi(currentSnap) }
 
                 while (isActive) {
                     try {
-                        if (!usbObdClient.isConnected()) {
-                            val ok = usbObdClient.connect()
+                        if (!obdSession.isConnected()) {
+                            val ok = obdSession.connect(transport)
                             if (!ok) {
                                 currentSnap = currentSnap.copy(
                                     connectionState = ConnectionState.DISCONNECTED,
-                                    statusMessage = "Ожидание USB адаптера (vLinker / ELM327)"
+                                    statusMessage = "Ожидание адаптера (${mode.titleRu})"
                                 )
                                 TelemetryRepository.updateSnapshot(currentSnap)
                                 withContext(Dispatchers.Main) { updateOverlayUi(currentSnap) }
-                                delay(2500L)
+                                delay(3000L)
                                 continue
                             }
                         }
 
-                        currentSnap = usbObdClient.pollOnce(currentSnap)
+                        currentSnap = obdSession.pollOnce(currentSnap)
                         TelemetryRepository.updateSnapshot(currentSnap)
                         withContext(Dispatchers.Main) {
                             updateOverlayUi(currentSnap)
-                            checkOverheatAlert(currentSnap)
+                            voiceAlertManager.evaluate(currentSnap, prefs)
                         }
                         delay(350L)
                     } catch (e: Exception) {
-                        TelemetryRepository.appendLog("Ошибка опроса USB: ${e.message}")
-                        usbObdClient.disconnect()
+                        TelemetryRepository.appendLog("Ошибка связи (${mode.titleRu}): ${e.message}")
+                        obdSession.disconnect()
                         currentSnap = currentSnap.copy(
                             connectionState = ConnectionState.ERROR,
-                            statusMessage = "Потеряна связь USB — переподключение..."
+                            statusMessage = "Потеряна связь — переподключение..."
                         )
                         TelemetryRepository.updateSnapshot(currentSnap)
                         withContext(Dispatchers.Main) { updateOverlayUi(currentSnap) }
-                        delay(2000L)
+                        delay(2500L)
                     }
                 }
             }
@@ -246,15 +277,15 @@ class TelemetryOverlayService : Service() {
 
     private fun scanDtcCodes() {
         serviceScope.launch(Dispatchers.IO) {
-            if (prefs.demoMode) {
+            if (prefs.connectionMode == ConnectionMode.DEMO) {
                 TelemetryRepository.setDtcs(demoGenerator.demoDtcs())
                 TelemetryRepository.appendLog("Демо-сканирование DTC завершено (2 примера).")
             } else {
-                if (!usbObdClient.isConnected()) {
-                    TelemetryRepository.appendLog("Невозможно прочитать ошибки: USB адаптер не подключён.")
+                if (!obdSession.isConnected()) {
+                    TelemetryRepository.appendLog("Невозможно прочитать ошибки: адаптер не подключён.")
                     return@launch
                 }
-                val codes = usbObdClient.readDtcCodes()
+                val codes = obdSession.readDtcCodes()
                 TelemetryRepository.setDtcs(codes)
                 TelemetryRepository.appendLog("Найдено ошибок DTC: ${codes.size}")
             }
@@ -263,11 +294,11 @@ class TelemetryOverlayService : Service() {
 
     private fun clearDtcCodes() {
         serviceScope.launch(Dispatchers.IO) {
-            if (prefs.demoMode) {
+            if (prefs.connectionMode == ConnectionMode.DEMO) {
                 TelemetryRepository.setDtcs(emptyList())
                 TelemetryRepository.appendLog("Демо-ошибки очищены.")
             } else {
-                val ok = usbObdClient.clearDtcCodes()
+                val ok = obdSession.clearDtcCodes()
                 if (ok) {
                     TelemetryRepository.setDtcs(emptyList())
                 }
@@ -333,7 +364,6 @@ class TelemetryOverlayService : Service() {
                         prefs.overlayX = params.x
                         prefs.overlayY = params.y
                     } else {
-                        // Короткое нажатие — открываем полноэкранную панель
                         val launchIntent = Intent(this, MainActivity::class.java).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         }
@@ -448,27 +478,6 @@ class TelemetryOverlayService : Service() {
         }
     }
 
-    private fun checkOverheatAlert(snap: TelemetrySnapshot) {
-        if (!prefs.soundAlertEnabled) return
-        val overheat = (snap.coolantTempC ?: -999) >= prefs.coolantWarnC ||
-            (snap.cvtTempC ?: -999) >= prefs.cvtWarnC
-        if (!overheat) return
-
-        val now = System.currentTimeMillis()
-        if (now - lastAlertBeepMs >= 15_000L) {
-            lastAlertBeepMs = now
-            try {
-                val tone = ToneGenerator(AudioManager.STREAM_ALARM, 85)
-                tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 450)
-                serviceScope.launch {
-                    delay(600L)
-                    tone.release()
-                }
-            } catch (_: Exception) {
-            }
-        }
-    }
-
     private fun createNotificationChannel() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
@@ -515,7 +524,8 @@ class TelemetryOverlayService : Service() {
         }
         hideOverlay()
         pollingJob?.cancel()
-        usbObdClient.disconnect()
+        obdSession.disconnect()
+        voiceAlertManager.shutdown()
         serviceScope.cancel()
     }
 
@@ -528,14 +538,16 @@ class TelemetryOverlayService : Service() {
         const val ACTION_SHOW_OVERLAY = "com.subaru.teyesobd.SHOW_OVERLAY"
         const val ACTION_HIDE_OVERLAY = "com.subaru.teyesobd.HIDE_OVERLAY"
         const val ACTION_TOGGLE_OVERLAY = "com.subaru.teyesobd.TOGGLE_OVERLAY"
-        const val ACTION_SET_DEMO_MODE = "com.subaru.teyesobd.SET_DEMO_MODE"
+        const val ACTION_SET_CONNECTION_MODE = "com.subaru.teyesobd.SET_CONNECTION_MODE"
+        const val ACTION_RECONNECT = "com.subaru.teyesobd.RECONNECT"
         const val ACTION_SET_DEMO_SCENARIO = "com.subaru.teyesobd.SET_DEMO_SCENARIO"
         const val ACTION_RESET_MIN_MAX = "com.subaru.teyesobd.RESET_MIN_MAX"
         const val ACTION_SCAN_DTC = "com.subaru.teyesobd.SCAN_DTC"
         const val ACTION_CLEAR_DTC = "com.subaru.teyesobd.CLEAR_DTC"
+        const val ACTION_TEST_VOICE = "com.subaru.teyesobd.TEST_VOICE"
         const val ACTION_REFRESH_SETTINGS = "com.subaru.teyesobd.REFRESH_SETTINGS"
 
-        const val EXTRA_DEMO_ENABLED = "extra_demo_enabled"
+        const val EXTRA_CONNECTION_MODE = "extra_connection_mode"
         const val EXTRA_SCENARIO_NAME = "extra_scenario_name"
 
         fun sendAction(context: Context, action: String? = null, configure: (Intent.() -> Unit)? = null) {

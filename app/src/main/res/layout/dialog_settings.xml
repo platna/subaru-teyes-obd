@@ -45,11 +45,43 @@
             android:layout_marginBottom="14dp"
             android:max="35" />
 
+        <!-- CVT formula offset calibration -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="4dp"
+            android:text="Калибровка формулы CVT (тест «холодное утро»)"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/radioCvtOffset"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rbCvtOffset50"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="A - 50 (стандарт Subaru)" />
+
+            <RadioButton
+                android:id="@+id/rbCvtOffset40"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="A - 40 (+10 °C)" />
+        </RadioGroup>
+
         <!-- Overlay size -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="6dp"
+            android:layout_marginBottom="4dp"
             android:text="Размер плавающей плашки"
             android:textColor="@color/text_primary"
             android:textSize="14sp"
@@ -84,13 +116,39 @@
                 android:text="Крупный" />
         </RadioGroup>
 
-        <!-- Sound alert switch -->
+        <!-- Voice alert switch + test button -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switchVoiceAlert"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Голосовые предупреждения (русский TTS)" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnTestVoice"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="8dp"
+                android:text="Тест голоса"
+                android:textAllCaps="false"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Sound beep switch -->
         <com.google.android.material.materialswitch.MaterialSwitch
             android:id="@+id/switchSoundAlert"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:text="Звуковой сигнал при перегреве" />
+            android:text="Резервный звуковой сигнал при перегреве" />
 
         <!-- Auto-start switch -->
         <com.google.android.material.materialswitch.MaterialSwitch

@@ -1,10 +1,18 @@
 package com.subaru.teyesobd.ui
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.hardware.usb.UsbManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.LayoutInflater
@@ -20,16 +28,19 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.subaru.teyesobd.R
 import com.subaru.teyesobd.data.AppPreferences
 import com.subaru.teyesobd.data.TelemetryRepository
 import com.subaru.teyesobd.databinding.ActivityMainBinding
+import com.subaru.teyesobd.model.ConnectionMode
 import com.subaru.teyesobd.model.ConnectionState
 import com.subaru.teyesobd.model.DemoScenario
 import com.subaru.teyesobd.model.TelemetrySnapshot
 import com.subaru.teyesobd.service.TelemetryOverlayService
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -37,7 +48,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: AppPreferences
-    private var suppressDemoListener = false
+    private var pendingBtAction: (() -> Unit)? = null
 
     private val overlayPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -52,6 +63,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private val btPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+            val allGranted = grants.values.all { it }
+            if (allGranted) {
+                pendingBtAction?.invoke()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Нужны разрешения Bluetooth / Геолокации для поиска vLinker BM+.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            pendingBtAction = null
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -59,7 +85,6 @@ class MainActivity : AppCompatActivity() {
 
         prefs = AppPreferences(this)
 
-        // Запускаем фоновый сервис телеметрии
         TelemetryOverlayService.sendAction(this)
 
         setupControls()
@@ -75,31 +100,19 @@ class MainActivity : AppCompatActivity() {
     private fun handleUsbLaunchIntent(intent: Intent?) {
         if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             TelemetryRepository.appendLog("Запуск по подключению USB-адаптера.")
-            if (prefs.demoMode) {
-                prefs.demoMode = false
-                suppressDemoListener = true
-                binding.switchDemoMode.isChecked = false
-                suppressDemoListener = false
-                binding.layoutDemoBar.visibility = View.GONE
-                TelemetryOverlayService.sendAction(this, TelemetryOverlayService.ACTION_SET_DEMO_MODE) {
-                    putExtra(TelemetryOverlayService.EXTRA_DEMO_ENABLED, false)
-                }
-            }
+            applyConnectionMode(ConnectionMode.USB)
         }
     }
 
     private fun setupControls() {
-        suppressDemoListener = true
-        binding.switchDemoMode.isChecked = prefs.demoMode
-        suppressDemoListener = false
-        binding.layoutDemoBar.visibility = if (prefs.demoMode) View.VISIBLE else View.GONE
+        updateModeUi(prefs.connectionMode)
 
-        binding.switchDemoMode.setOnCheckedChangeListener { _, isChecked ->
-            if (suppressDemoListener) return@setOnCheckedChangeListener
-            binding.layoutDemoBar.visibility = if (isChecked) View.VISIBLE else View.GONE
-            TelemetryOverlayService.sendAction(this, TelemetryOverlayService.ACTION_SET_DEMO_MODE) {
-                putExtra(TelemetryOverlayService.EXTRA_DEMO_ENABLED, isChecked)
-            }
+        binding.btnConnectionMode.setOnClickListener {
+            showConnectionModeDialog()
+        }
+
+        binding.btnBluetoothPicker.setOnClickListener {
+            ensureBluetoothPermissions { showBluetoothPickerDialog() }
         }
 
         binding.btnDemoWarmup.setOnClickListener { selectDemoScenario(DemoScenario.WARMUP) }
@@ -134,13 +147,200 @@ class MainActivity : AppCompatActivity() {
             binding.root.postDelayed({ showDtcDialog() }, 350)
         }
 
-        binding.btnUsbLog.setOnClickListener {
-            showUsbLogDialog()
+        binding.btnObdLog.setOnClickListener {
+            showObdLogDialog()
         }
 
         binding.btnSettings.setOnClickListener {
             showSettingsDialog()
         }
+    }
+
+    private fun updateModeUi(mode: ConnectionMode) {
+        binding.btnConnectionMode.text = "Режим: ${mode.titleRu}"
+        binding.layoutDemoBar.visibility =
+            if (mode == ConnectionMode.DEMO) View.VISIBLE else View.GONE
+    }
+
+    private fun applyConnectionMode(mode: ConnectionMode) {
+        prefs.connectionMode = mode
+        updateModeUi(mode)
+        TelemetryOverlayService.sendAction(this, TelemetryOverlayService.ACTION_SET_CONNECTION_MODE) {
+            putExtra(TelemetryOverlayService.EXTRA_CONNECTION_MODE, mode.name)
+        }
+    }
+
+    private fun showConnectionModeDialog() {
+        val modes = ConnectionMode.entries.toTypedArray()
+        val labels = arrayOf(
+            "Демо-симулятор (без адаптера)",
+            "Bluetooth Classic (vLinker BM-Android / ELM327)",
+            "BLE 4.0 (vLinker BM-IOS / Vgate iCar Pro, без спаривания)",
+            "USB-кабель (vLinker FS USB / ELM327 USB)"
+        )
+        val currentIdx = modes.indexOf(prefs.connectionMode).coerceAtLeast(0)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Выберите способ подключения")
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                val selected = modes[which]
+                dialog.dismiss()
+                if (selected == ConnectionMode.BLUETOOTH_CLASSIC || selected == ConnectionMode.BLUETOOTH_BLE) {
+                    ensureBluetoothPermissions { applyConnectionMode(selected) }
+                } else {
+                    applyConnectionMode(selected)
+                }
+            }
+            .setNeutralButton("Выбрать адаптер BT") { _, _ ->
+                ensureBluetoothPermissions { showBluetoothPickerDialog() }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun ensureBluetoothPermissions(onGranted: () -> Unit) {
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.BLUETOOTH_SCAN)
+            }
+        } else {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+        }
+
+        if (needed.isEmpty()) {
+            onGranted()
+        } else {
+            pendingBtAction = onGranted
+            btPermissionLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    private data class BtCandidate(
+        val name: String,
+        val address: String,
+        val isBle: Boolean
+    )
+
+    @SuppressLint("MissingPermission")
+    private fun showBluetoothPickerDialog() {
+        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = btManager?.adapter
+        if (adapter == null) {
+            Toast.makeText(this, "Bluetooth не поддерживается на этом устройстве.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!adapter.isEnabled) {
+            Toast.makeText(this, "Включите Bluetooth в настройках Teyes.", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            return
+        }
+
+        val candidates = linkedMapOf<String, BtCandidate>()
+
+        // 1. Сначала добавляем уже спаренные устройства (Classic SPP)
+        val bonded = try {
+            adapter.bondedDevices
+        } catch (_: Exception) {
+            emptySet()
+        }
+        bonded.sortedByDescending { d ->
+            val n = d.name?.uppercase() ?: ""
+            n.contains("VLINKER") || n.contains("VGATE") || n.contains("OBD")
+        }.forEach { dev ->
+            val name = dev.name?.takeIf { it.isNotBlank() } ?: "BT устройство"
+            candidates["C:${dev.address}"] = BtCandidate(name, dev.address, isBle = false)
+        }
+
+        // 2. Короткий 4-секундный BLE-скан, чтобы найти vLinker BM-IOS / Vgate BLE без спаривания
+        Toast.makeText(this, "Поиск Bluetooth / BLE адаптеров (4 сек)...", Toast.LENGTH_SHORT).show()
+        val scanner = adapter.bluetoothLeScanner
+        val scanCallback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val dev = result.device ?: return
+                val rawName = dev.name ?: result.scanRecord?.deviceName ?: return
+                if (rawName.isBlank()) return
+                val upper = rawName.uppercase()
+                val looksObd = upper.contains("VLINKER") || upper.contains("VGATE") ||
+                    upper.contains("V-LINK") || upper.contains("OBD") || upper.contains("ELM")
+                if (looksObd) {
+                    candidates["B:${dev.address}"] = BtCandidate(rawName, dev.address, isBle = true)
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            try {
+                scanner?.startScan(scanCallback)
+                delay(4000L)
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    scanner?.stopScan(scanCallback)
+                } catch (_: Exception) {
+                }
+            }
+
+            if (isFinishing || isDestroyed) return@launch
+            presentBtCandidatesDialog(candidates.values.toList())
+        }
+    }
+
+    private fun presentBtCandidatesDialog(list: List<BtCandidate>) {
+        if (list.isEmpty()) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("OBD-адаптеры не найдены")
+                .setMessage(
+                    "Убедитесь, что Vgate vLinker BM+ вставлен в разъём OBD-II и зажигание включено.\n\n" +
+                        "Если адаптер ещё не спарен с Teyes, нажмите «Настройки BT Android» (PIN обычно 1234 или 0000)."
+                )
+                .setPositiveButton("Настройки BT Android") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                }
+                .setNegativeButton("Закрыть", null)
+                .show()
+            return
+        }
+
+        val labels = list.map { item ->
+            val tag = if (item.isBle) "[BLE 4.0]" else "[BT Classic]"
+            "$tag ${item.name}\n${item.address}"
+        }.toTypedArray()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Выберите Vgate / OBD-адаптер")
+            .setItems(labels) { _, which ->
+                val chosen = list[which]
+                prefs.btDeviceAddress = chosen.address
+                prefs.btDeviceName = chosen.name
+                val targetMode = if (chosen.isBle) {
+                    ConnectionMode.BLUETOOTH_BLE
+                } else {
+                    ConnectionMode.BLUETOOTH_CLASSIC
+                }
+                applyConnectionMode(targetMode)
+                Toast.makeText(
+                    this,
+                    "Подключаемся к ${chosen.name} (${targetMode.titleRu})...",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNeutralButton("Настройки BT Android") { _, _ ->
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     private fun selectDemoScenario(scenario: DemoScenario) {
@@ -201,7 +401,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderSnapshot(snap: TelemetrySnapshot) {
-        // Header connection indicator
         binding.tvConnectionStatus.text = "${snap.statusMessage} · ${snap.adapterName}"
         val dotColor = when (snap.connectionState) {
             ConnectionState.CONNECTED -> ContextCompat.getColor(this, R.color.status_ok)
@@ -212,7 +411,6 @@ class MainActivity : AppCompatActivity() {
         }
         (binding.viewHeaderStatusDot.background.mutate() as? GradientDrawable)?.setColor(dotColor)
 
-        // Threshold labels
         binding.tvCoolantThreshold.text = "Порог ${prefs.coolantWarnC}°"
         binding.tvCvtThreshold.text = "Порог ${prefs.cvtWarnC}°"
 
@@ -321,7 +519,7 @@ class MainActivity : AppCompatActivity() {
     private fun showDtcDialog() {
         val codes = TelemetryRepository.dtcs.value
         val message = if (codes.isEmpty()) {
-            "Активных ошибок в ECM / TCM не найдено.\n\nЕсли вы только что нажали «Ошибки», подождите секунду и откройте окно ещё раз для обновления."
+            "Активных ошибок в ECM / TCM не найдено.\n\nЕсли вы только что нажали «Ошибки», нажмите «Обновить» через секунду."
         } else {
             codes.joinToString("\n\n") { dtc ->
                 "• ${dtc.code} [${dtc.module}]\n  ${dtc.description}"
@@ -354,13 +552,16 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showUsbLogDialog() {
+    private fun showObdLogDialog() {
         val logs = TelemetryRepository.logs.value
-        val text = if (logs.isEmpty()) "Лог пока пуст." else logs.takeLast(40).joinToString("\n")
+        val text = if (logs.isEmpty()) "Лог пока пуст." else logs.takeLast(45).joinToString("\n")
         AlertDialog.Builder(this)
-            .setTitle("Лог USB / OBD-II")
+            .setTitle("Лог OBD-II (Bluetooth / BLE / USB)")
             .setMessage(text)
             .setPositiveButton("Закрыть", null)
+            .setNeutralButton("Переподключить") { _, _ ->
+                TelemetryOverlayService.sendAction(this, TelemetryOverlayService.ACTION_RECONNECT)
+            }
             .show()
     }
 
@@ -371,31 +572,36 @@ class MainActivity : AppCompatActivity() {
         val seekCoolant = dialogView.findViewById<SeekBar>(R.id.seekCoolantWarn)
         val tvCvtLabel = dialogView.findViewById<TextView>(R.id.tvSettingCvtLabel)
         val seekCvt = dialogView.findViewById<SeekBar>(R.id.seekCvtWarn)
+        val radioCvtOffset = dialogView.findViewById<RadioGroup>(R.id.radioCvtOffset)
         val radioSize = dialogView.findViewById<RadioGroup>(R.id.radioOverlaySize)
+        val switchVoice = dialogView.findViewById<MaterialSwitch>(R.id.switchVoiceAlert)
+        val btnTestVoice = dialogView.findViewById<MaterialButton>(R.id.btnTestVoice)
         val switchSound = dialogView.findViewById<MaterialSwitch>(R.id.switchSoundAlert)
         val switchAutoStart = dialogView.findViewById<MaterialSwitch>(R.id.switchAutoStart)
 
-        // Coolant range: 90..115 (max=25)
         seekCoolant.progress = (prefs.coolantWarnC - 90).coerceIn(0, 25)
         tvCoolantLabel.text = "Порог перегрева двигателя (ОЖ): ${prefs.coolantWarnC} °C"
         seekCoolant.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 tvCoolantLabel.text = "Порог перегрева двигателя (ОЖ): ${90 + progress} °C"
             }
+
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
 
-        // CVT range: 90..125 (max=35)
         seekCvt.progress = (prefs.cvtWarnC - 90).coerceIn(0, 35)
         tvCvtLabel.text = "Порог перегрева вариатора (CVT): ${prefs.cvtWarnC} °C"
         seekCvt.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 tvCvtLabel.text = "Порог перегрева вариатора (CVT): ${90 + progress} °C"
             }
+
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
+
+        radioCvtOffset.check(if (prefs.cvtOffsetC == 40) R.id.rbCvtOffset40 else R.id.rbCvtOffset50)
 
         when (prefs.overlaySize) {
             0 -> radioSize.check(R.id.rbSizeCompact)
@@ -403,20 +609,27 @@ class MainActivity : AppCompatActivity() {
             else -> radioSize.check(R.id.rbSizeMedium)
         }
 
+        switchVoice.isChecked = prefs.voiceAlertEnabled
         switchSound.isChecked = prefs.soundAlertEnabled
         switchAutoStart.isChecked = prefs.autoStartOnBoot
 
+        btnTestVoice.setOnClickListener {
+            TelemetryOverlayService.sendAction(this, TelemetryOverlayService.ACTION_TEST_VOICE)
+        }
+
         MaterialAlertDialogBuilder(this)
-            .setTitle("Настройки Subaru OBD")
+            .setTitle("Настройки Subaru OBD v1.1")
             .setView(dialogView)
             .setPositiveButton("Сохранить") { _, _ ->
                 prefs.coolantWarnC = 90 + seekCoolant.progress
                 prefs.cvtWarnC = 90 + seekCvt.progress
+                prefs.cvtOffsetC = if (radioCvtOffset.checkedRadioButtonId == R.id.rbCvtOffset40) 40 else 50
                 prefs.overlaySize = when (radioSize.checkedRadioButtonId) {
                     R.id.rbSizeCompact -> 0
                     R.id.rbSizeLarge -> 2
                     else -> 1
                 }
+                prefs.voiceAlertEnabled = switchVoice.isChecked
                 prefs.soundAlertEnabled = switchSound.isChecked
                 prefs.autoStartOnBoot = switchAutoStart.isChecked
 

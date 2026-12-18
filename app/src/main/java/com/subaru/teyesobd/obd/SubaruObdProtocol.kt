@@ -12,8 +12,7 @@ object SubaruObdProtocol {
         val label: String,
         val header: String,
         val command: String,
-        val responsePrefix: String,
-        val offsetC: Int
+        val responsePrefix: String
     )
 
     /**
@@ -25,22 +24,13 @@ object SubaruObdProtocol {
             label = "7E1:221017",
             header = "7E1",
             command = "221017",
-            responsePrefix = "621017",
-            offsetC = 50
+            responsePrefix = "621017"
         ),
         CvtPidCandidate(
             label = "7E1:2210D2",
             header = "7E1",
             command = "2210D2",
-            responsePrefix = "6210D2",
-            offsetC = 50
-        ),
-        CvtPidCandidate(
-            label = "7E1:221017(-40)",
-            header = "7E1",
-            command = "221017",
-            responsePrefix = "621017",
-            offsetC = 40
+            responsePrefix = "6210D2"
         )
     )
 
@@ -128,10 +118,10 @@ object SubaruObdProtocol {
         return ((b[0] * 256) + b[1]) / 100f
     }
 
-    /** Температура масла вариатора (TCM 7E1 Mode 22) */
-    fun parseCvtTemp(raw: String, candidate: CvtPidCandidate): Int? {
+    /** Температура масла вариатора (TCM 7E1 Mode 22) с настраиваемым смещением (-50 или -40) */
+    fun parseCvtTemp(raw: String, candidate: CvtPidCandidate, offsetC: Int): Int? {
         val b = extractPayloadBytes(raw, candidate.responsePrefix, 1) ?: return null
-        val temp = b[0] - candidate.offsetC
+        val temp = b[0] - offsetC
         return if (temp in -40..160) temp else null
     }
 
@@ -142,11 +132,9 @@ object SubaruObdProtocol {
         val idx = hex.indexOf("43")
         if (idx < 0) return emptyList()
 
-        // После 43 в CAN-ответе часто идёт байт количества кодов или сразу пары байтов
         val body = hex.substring(idx + 2)
         val codes = mutableListOf<DtcCode>()
         var pos = 0
-        // Если длина нечётная в байтах и первый байт выглядит как счётчик (например 01, 02)
         if ((body.length / 2) % 2 == 1 && body.length >= 6) {
             pos = 2
         }

@@ -1,5 +1,12 @@
 package com.subaru.teyesobd.model
 
+enum class ConnectionMode(val titleRu: String) {
+    DEMO("Демо"),
+    BLUETOOTH_CLASSIC("BT Classic"),
+    BLUETOOTH_BLE("BLE 4.0"),
+    USB("USB")
+}
+
 enum class ConnectionState {
     DISCONNECTED,
     CONNECTING,
@@ -40,6 +47,6 @@ data class TelemetrySnapshot(
     val activeCvtPid: String = "—",
     val adapterName: String = "Не подключен",
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
-    val statusMessage: String = "Ожидание адаптера USB",
+    val statusMessage: String = "Ожидание подключения",
     val timestampMs: Long = System.currentTimeMillis()
 )
